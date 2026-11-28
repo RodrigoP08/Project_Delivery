@@ -6,11 +6,12 @@
 La idea es que se tenga un archivo de los mencionados anteriormente en la carpeta data/ en la cual
 se buscara la manera de extraer los datos de cada uno y realizar la poblacion de cada base de datos
 '''
-import csv, os, json
+import csv, os, json, pydgraph 
 from datetime import datetime, timedelta
 
 from connect import log
 from Cassandra import model_Cassandra
+from Dgraph import model_Dgraph
 
 #*********************************************************************************************
 #DEBIDO A LOS FORMTAOS DE LAS FECHAS Y HORAS, se UTILIZO IA PARA PODER HACER HERRMAINETAS PARA PODER FORMATEAR
@@ -29,6 +30,10 @@ def leer_csv(nombre):
 
 def leer_json(nombre):
     with open(f"data/mongo/{nombre}.json", mode="r", encoding="utf-8") as archivo:
+        return json.load(archivo)
+
+def leer_json_dgraph(nombre):
+    with open(f"data/dgraph/{nombre}.json", mode="r", encoding="utf-8") as archivo:
         return json.load(archivo)
 
 def _fecha_local(v):
@@ -125,11 +130,55 @@ def poblar_mongo(db):
     poblar_schedules(db)
     log.info("MongoDB poblada")
 
-# def poblar_datos(mongo_db, cassandra_session, dgraph_client):
-def poblar_datos(cassandra_session, mongo_session):
-    if cassandra_session is not None:
-        poblar_cassandra(cassandra_session)
-    if mongo_session is not None:
-        poblar_mongo(mongo_session)
-        
-    print("Poblado de datos terminado.")
+#************************************************************************************************************
+# Dgraph
+
+def poblar_esquema_dgraph(client):
+    client.alter(pydgraph.Operation(schema=model_Dgraph.SCHEMA))
+
+def _dgraph_ya_poblada(client):
+    q = "{ n(func: type(Estacion)) { total: count(uid) } }"
+    res = json.loads(client.txn(read_only=True).query(q).json)
+    return bool(res["n"]) and res["n"][0]["total"] > 0
+
+def poblar_grafo_dgraph(client):
+    if _dgraph_ya_poblada(client):
+        log.info("Dgraph: ya hay datos cargados, se omite (usa 'Eliminar todo' antes de repoblar)")
+        return
+
+    # El archivo viene como {"set": [...]}, set_obj necesita solo la lista de nodos
+    nodos = leer_json_dgraph("transporte")["set"]
+
+    txn = client.txn()
+    try:
+        resp = txn.mutate(set_obj=nodos, commit_now=True)
+        log.info(f"Dgraph: {len(resp.uids)} nodos creados")
+    finally:
+        txn.discard()
+
+def poblar_dgraph(client):
+    poblar_esquema_dgraph(client)
+    poblar_grafo_dgraph(client)
+    log.info("Dgraph poblada")
+
+#************************************************************************************************************
+
+def poblar_datos(cassandra_session, mongo_session, dgraph_client):
+    # Siempre se intentan poblar las tres bases; si una falla, se sigue con las demás
+    pobladores = [
+        ("Cassandra", poblar_cassandra, cassandra_session),
+        ("MongoDB", poblar_mongo, mongo_session),
+        ("Dgraph", poblar_dgraph, dgraph_client),
+    ]
+    fallos = []
+    for nombre, fn, conexion in pobladores:
+        try:
+            fn(conexion)
+        except Exception as e:
+            log.error(f"Error poblando {nombre}: {e}")
+            fallos.append(nombre)
+
+    if fallos:
+        print(f"Poblado terminado con errores en: {', '.join(fallos)}")
+    else:
+        print("Poblado de datos terminado.")
