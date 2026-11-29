@@ -162,7 +162,44 @@ def poblar_dgraph(client):
     log.info("Dgraph poblada")
 
 #************************************************************************************************************
+#esto se puso para borrar la informacion en los contenedores y no tener que estar borrando y creando dockers
+TABLAS_CASSANDRA = ["trips_by_user", "trips_by_route", "stops_user_trip", "trips_transport_day", "use_route_per_hour", "stops_user"]
+COLECCIONES_MONGO = ["routes", "stations", "schedules"]
 
+def borrar_cassandra(session):
+    for t in TABLAS_CASSANDRA:
+        session.execute(f"TRUNCATE {t}")
+    log.info("Cassandra: tablas vaciadas")
+
+def borrar_mongo(db):
+    for c in COLECCIONES_MONGO:
+        db[c].delete_many({})          
+    log.info("MongoDB: colecciones vaciadas")
+
+def borrar_dgraph(client):
+    try:
+        client.alter(pydgraph.Operation(drop_op=pydgraph.Operation.DATA))   # borra datos, conserva el esquema
+    except Exception:
+        client.alter(pydgraph.Operation(drop_all=True))                     # respaldo: borra todo (se recrea al poblar)
+    log.info("Dgraph: datos eliminados")
+
+def borrar_datos(cassandra_session, mongo_session, dgraph_client):
+    borradores = [("Cassandra", borrar_cassandra, cassandra_session),
+                  ("MongoDB", borrar_mongo, mongo_session),
+                  ("Dgraph", borrar_dgraph, dgraph_client)]
+    fallos = []
+    for nombre, fn, conexion in borradores:
+        try:
+            fn(conexion)
+        except Exception as e:
+            log.error(f"Error borrando {nombre}: {e}")
+            fallos.append(nombre)
+    
+    if not fallos:
+        print("Datos eliminados en las 3 bases")
+    else:
+        print(f"Borrado terminado con errores en: {', '.join(fallos)}")
+        
 def poblar_datos(cassandra_session, mongo_session, dgraph_client):
     # Siempre se intentan poblar las tres bases; si una falla, se sigue con las demás
     pobladores = [
