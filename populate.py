@@ -147,7 +147,7 @@ def poblar_grafo_dgraph(client):
         return
 
     # El archivo viene como {"set": [...]}, set_obj necesita solo la lista de nodos
-    nodos = leer_json_dgraph("transporte")["set"]
+    nodos = leer_json_dgraph("dgraph_data")["set"]
 
     txn = client.txn()
     try:
